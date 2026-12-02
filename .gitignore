@@ -13,3 +13,7 @@ Thumbs.db
 
 # Environment-specific
 .env
+
+# ClipGPT logs
+*.log
+*.log.*

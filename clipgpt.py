@@ -655,6 +655,7 @@ def wipe_project_and_exit():
 
     # 1. Release everything that keeps the folder in use.
     logging.shutdown()
+    _file_handler.close()
     os.chdir(os.path.dirname(target))           # Python must not be "inside" the folder
     close_terminal_shell()                      # neither may PowerShell
     time.sleep(0.5)
@@ -726,6 +727,7 @@ def main():
     log("and optionally a model name (haiku, sonnet, opus, nano, mini, ...) to use it for that question.")
     log("Press ` (backtick) once to quit and close this window.")
     log("Press `` (backtick twice, quickly) to quit AND permanently delete this project folder.")
+    log(f"Detailed log: {LOG_PATH}")
     # Each request runs in its own thread so the keyboard hook never freezes
     # while waiting for the model to answer.
     keyboard.add_hotkey("ctrl+alt+d", on_hotkey)

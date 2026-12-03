@@ -1,5 +1,4 @@
 import logging
-import logging.handlers
 import os
 import platform
 import re
@@ -17,35 +16,25 @@ except ImportError:
     pass
 
 # ---------------------------------------------------------------------------
-# Logging: short messages in the console, full detail in clipgpt.log
+# Output: short status messages in the terminal only. Nothing is written to disk
+# (no log file), so questions and answers are never stored.
 # ---------------------------------------------------------------------------
-# clipgpt.log sits next to this script. It keeps up to 4 files of 1 MB each
-# (clipgpt.log, clipgpt.log.1, ...). API keys are never written to it.
-LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clipgpt.log")
 logger = logging.getLogger("clipgpt")
-logger.setLevel(logging.DEBUG)
-_file_handler = logging.handlers.RotatingFileHandler(
-    LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
-)
-_file_handler.setFormatter(logging.Formatter(
-    "%(asctime)s.%(msecs)03d %(levelname)-5s [%(threadName)s] %(message)s", "%Y-%m-%d %H:%M:%S"
-))
-_file_handler.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 _console_handler = logging.StreamHandler(sys.stdout)
 _console_handler.setFormatter(logging.Formatter("[ClipGPT] %(message)s"))
-_console_handler.setLevel(logging.INFO)
-logger.addHandler(_file_handler)
 logger.addHandler(_console_handler)
 
 
 def log(msg):
-    """Shown in the console and written to clipgpt.log."""
+    """Shown in the terminal only."""
     logger.info(msg)
 
 
 def dbg(msg):
-    """Written to clipgpt.log only (details for troubleshooting)."""
-    logger.debug(msg)
+    """Troubleshooting details: discarded (not shown, not stored)."""
+    pass
 
 
 def preview(text, n=80):
@@ -438,7 +427,7 @@ def copy_selected_text():
         dbg("Simulated Ctrl+C did not change the clipboard after 10 polls (1s)")
     except Exception:
         logger.exception("Clipboard error during simulated copy")
-        log("Clipboard error during copy, see clipgpt.log")
+        log("Clipboard error during copy (details above).")
 
     # Simulated copy did not work: put your old clipboard back and use that.
     try:
@@ -499,7 +488,7 @@ def process_text():
             log("Clipboard error: the answer did not stick. Press Ctrl+Alt+D again.")
     except Exception:
         logger.exception(f"Request {rid} failed")
-        log("Something failed, see clipgpt.log")
+        log("Something failed (details above).")
     finally:
         release_modifiers("end of request")
         request_lock.release()
@@ -602,45 +591,147 @@ def find_terminal_shell():
     return None
 
 
-def quit_and_close_terminal():
-    """Stops ClipGPT and closes the PowerShell window it was started from."""
-    log("Exiting and closing the terminal...")
+def close_terminal_shell():
+    """
+    Ends the PowerShell/cmd that started ClipGPT with exit code 0. Windows Terminal
+    only closes a tab when its shell exits cleanly (code 0); taskkill /F uses
+    code 1, which leaves the tab open showing "[process exited with code 1]".
+    """
     shell = find_terminal_shell()
-    if shell:
-        # End the shell with exit code 0. Windows Terminal only closes a tab when
-        # its shell exits cleanly (code 0); taskkill /F uses code 1, which leaves
-        # the tab open showing "[process exited with code 1]".
-        try:
-            import ctypes
-            kernel32 = ctypes.windll.kernel32
-            kernel32.OpenProcess.restype = ctypes.c_void_p
-            handle = kernel32.OpenProcess(0x0001, False, shell)  # PROCESS_TERMINATE
-            if handle:
-                ok = kernel32.TerminateProcess(ctypes.c_void_p(handle), 0)
-                kernel32.CloseHandle(ctypes.c_void_p(handle))
-                dbg(f"TerminateProcess({shell}, exit code 0) -> {'ok' if ok else 'failed'}")
-            else:
-                dbg(f"OpenProcess({shell}) failed, error {kernel32.GetLastError()}")
-        except Exception as e:
-            dbg(f"Closing the terminal failed: {e}")
+    if not shell:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x0001, False, shell)  # PROCESS_TERMINATE
+        if handle:
+            ok = kernel32.TerminateProcess(ctypes.c_void_p(handle), 0)
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+            dbg(f"TerminateProcess({shell}, exit code 0) -> {'ok' if ok else 'failed'}")
+        else:
+            dbg(f"OpenProcess({shell}) failed, error {kernel32.GetLastError()}")
+    except Exception as e:
+        dbg(f"Closing the terminal failed: {e}")
+
+
+def quit_and_close_terminal():
+    """One backtick: stops ClipGPT and closes the PowerShell window it was started from."""
+    log("Exiting and closing the terminal...")
+    close_terminal_shell()
     logging.shutdown()
     os._exit(0)
+
+
+# ---------------------------------------------------------------------------
+# Kill switch: two quick backticks close the terminal AND permanently delete
+# the whole project folder (code, .git, .env with your API key, logs).
+# There is no undo. The code itself can be restored from GitHub.
+# ---------------------------------------------------------------------------
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+DOUBLE_PRESS_WINDOW = 0.4  # seconds between the two backticks
+
+
+def _safe_to_wipe(path):
+    """Refuses anything that is not clearly this project folder (drive roots, home, etc.)."""
+    path = os.path.abspath(path)
+    drive, rest = os.path.splitdrive(path)
+    parts = [p for p in re.split(r"[\\/]", rest) if p]
+    if len(parts) < 2:  # e.g. "E:\" or "E:\repo"
+        return False
+    if os.path.normcase(path) == os.path.normcase(os.path.expanduser("~")):
+        return False
+    return os.path.isfile(os.path.join(path, "clipgpt.py"))
+
+
+def wipe_project_and_exit():
+    target = PROJECT_DIR
+    log("KILL SWITCH: closing the terminal and deleting the project folder...")
+    if not _safe_to_wipe(target):
+        log(f"Kill switch refused: {target} does not look like the ClipGPT folder. Quitting only.")
+        close_terminal_shell()
+        logging.shutdown()
+        os._exit(0)
+
+    # 1. Release everything that keeps the folder in use.
+    logging.shutdown()
+    os.chdir(os.path.dirname(target))           # Python must not be "inside" the folder
+    close_terminal_shell()                      # neither may PowerShell
+    time.sleep(0.5)
+
+    # 2. Delete. Git marks some of its files read-only, so clear that flag and retry.
+    import shutil
+    import stat
+
+    def _force(func, p, *_):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except Exception:
+            pass
+
+    for _ in range(3):
+        if not os.path.exists(target):
+            break
+        shutil.rmtree(target, onerror=_force)
+        if os.path.exists(target):
+            time.sleep(0.5)
+
+    # 3. If the folder (or anything in it) is still there, a hidden helper keeps
+    #    trying for up to 60 seconds after this process exits. Windows will not
+    #    remove a folder while a program is "inside" it (File Explorer, VS Code,
+    #    another terminal), so the helper retries until that program lets go.
+    if os.path.exists(target) and os.name == "nt":
+        import subprocess
+        script = (
+            f'$p = "{target}"; '
+            'for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath $p); $i++) { '
+            'Start-Sleep -Seconds 1; '
+            'Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue | '
+            'ForEach-Object { $_.Attributes = "Normal" }; '
+            'Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }'
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+            cwd=os.path.dirname(target),
+            creationflags=0x00000008 | 0x08000000,  # DETACHED_PROCESS | CREATE_NO_WINDOW
+        )
+    os._exit(0)
+
+
+_backtick = {"timer": None, "lock": threading.Lock()}
+
+
+def on_backtick():
+    """One press quits after a short wait; a second press within the window wipes."""
+    with _backtick["lock"]:
+        timer = _backtick["timer"]
+        if timer is not None and timer.is_alive():
+            timer.cancel()
+            _backtick["timer"] = None
+            threading.Thread(target=wipe_project_and_exit, daemon=True).start()
+            return
+        timer = threading.Timer(DOUBLE_PRESS_WINDOW, quit_and_close_terminal)
+        timer.daemon = True
+        _backtick["timer"] = timer
+        timer.start()
 
 
 def main():
     dbg("=" * 70)
     dbg(f"Startup: python={sys.version.split()[0]} os={platform.platform()} admin={is_admin()} "
-        f"provider={PROVIDER} model={MODEL} keys={[k for k, v in KEYS.items() if v]} default_mode={DEFAULT_MODE} log={LOG_PATH}")
+        f"provider={PROVIDER} model={MODEL} keys={[k for k, v in KEYS.items() if v]} default_mode={DEFAULT_MODE}")
     log(f"ClipGPT is running with {PROVIDER} ({MODEL}). Default mode: {DEFAULT_MODE}.")
     log("Select text and press Ctrl+Alt+D. End the question with 'mcq' or 'desc' to pick the answer style,")
     log("and optionally a model name (haiku, sonnet, opus, nano, mini, ...) to use it for that question.")
-    log(f"Press ` (backtick) to quit and close this window. Detailed log: {LOG_PATH}")
+    log("Press ` (backtick) once to quit and close this window.")
+    log("Press `` (backtick twice, quickly) to quit AND permanently delete this project folder.")
     # Each request runs in its own thread so the keyboard hook never freezes
     # while waiting for the model to answer.
     keyboard.add_hotkey("ctrl+alt+d", on_hotkey)
-    # Backtick quits ClipGPT and closes its terminal. os._exit is needed because
+    # Backtick: once = quit and close the terminal, twice = kill switch. os._exit is needed because
     # hotkey callbacks run in a background thread, where exit() only stops that thread.
-    keyboard.add_hotkey(QUIT_HOTKEY, quit_and_close_terminal)
+    keyboard.add_hotkey(QUIT_HOTKEY, on_backtick)
 
     try:
         while True:

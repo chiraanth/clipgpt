@@ -16,7 +16,7 @@
 - 🔤 Forgiving tags: capitalisation, hyphens and small typos (`Sonet`, `claude-sonnet-5.5`) all work
 - 📋 Clipboard integration: auto copies selected text and the result
 - 🛠️ Minimal setup: install dependencies, add your API key to `.env`, go
-- 🎹 Hotkey binding: `Ctrl+Alt+D` to trigger, `` ` `` (backtick) to quit and close the terminal
+- 🎹 Hotkey binding: `Ctrl+Alt+D` to trigger, `` ` `` (backtick) to quit, ``` `` ``` (twice) for the kill switch
 
 ---
 
@@ -128,6 +128,9 @@ On Linux, the `keyboard` library needs root: `sudo python clipgpt.py`.
 |-----------------------|------------------|
 | Query selected text   | `Ctrl + Alt + D` |
 | Quit and close the terminal | `` ` `` (backtick, left of 1) |
+| **Kill switch**: quit, close the terminal and **permanently delete the project folder** | ``` `` ``` (backtick twice within 0.4 s) |
+
+⚠️ The kill switch deletes everything in the folder, including `.git`, your `.env` (API key) and `clipgpt.log`. There is no undo. Push your work first; restore the code with `git clone https://github.com/chiraanth/clipgpt`, then recreate `.env`.
 
 ---
 

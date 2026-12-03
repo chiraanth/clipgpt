@@ -16,7 +16,7 @@
 - 🔤 Forgiving tags: capitalisation, hyphens and small typos (`Sonet`, `claude-sonnet-5.5`) all work
 - 📋 Clipboard integration: auto copies selected text and the result
 - 🛠️ Minimal setup: install dependencies, add your API key to `.env`, go
-- 🎹 Hotkey binding: `Ctrl+Alt+D` to trigger, `Esc` to exit
+- 🎹 Hotkey binding: `Ctrl+Alt+D` to trigger, `` ` `` (backtick) to quit and close the terminal
 
 ---
 
@@ -127,7 +127,7 @@ On Linux, the `keyboard` library needs root: `sudo python clipgpt.py`.
 | Action                | Shortcut         |
 |-----------------------|------------------|
 | Query selected text   | `Ctrl + Alt + D` |
-| Exit script           | `Esc`            |
+| Quit and close the terminal | `` ` `` (backtick, left of 1) |
 
 ---
 

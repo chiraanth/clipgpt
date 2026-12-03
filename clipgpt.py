@@ -547,6 +547,86 @@ def is_admin():
         return None
 
 
+QUIT_HOTKEY = "`"  # backtick, the key left of 1
+_SHELLS = {"powershell.exe", "pwsh.exe", "cmd.exe"}
+
+
+def find_terminal_shell():
+    """
+    Walks up from this Python process to the PowerShell/cmd that started it.
+    Returns that shell's process ID, or None (for example when started by double click).
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return None
+        procs = {}
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry))
+        while ok:
+            procs[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile.lower())
+            ok = kernel32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry))
+        kernel32.CloseHandle(ctypes.c_void_p(snap))
+
+        pid, chain = os.getpid(), []
+        for _ in range(6):  # python.exe -> (venv launcher) -> powershell.exe
+            parent = procs.get(pid)
+            if not parent:
+                break
+            pid = parent[0]
+            name = procs.get(pid, (None, "?"))[1]
+            chain.append(f"{name}({pid})")
+            if name in _SHELLS:
+                dbg(f"Parent chain: {' -> '.join(chain)}")
+                return pid
+            if name in ("explorer.exe", "windowsterminal.exe", "code.exe"):
+                break  # went past the shell, never kill these
+        dbg(f"No terminal shell found. Parent chain: {' -> '.join(chain)}")
+    except Exception as e:
+        dbg(f"find_terminal_shell failed: {e}")
+    return None
+
+
+def quit_and_close_terminal():
+    """Stops ClipGPT and closes the PowerShell window it was started from."""
+    log("Exiting and closing the terminal...")
+    shell = find_terminal_shell()
+    if shell:
+        # End the shell with exit code 0. Windows Terminal only closes a tab when
+        # its shell exits cleanly (code 0); taskkill /F uses code 1, which leaves
+        # the tab open showing "[process exited with code 1]".
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel32.OpenProcess(0x0001, False, shell)  # PROCESS_TERMINATE
+            if handle:
+                ok = kernel32.TerminateProcess(ctypes.c_void_p(handle), 0)
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
+                dbg(f"TerminateProcess({shell}, exit code 0) -> {'ok' if ok else 'failed'}")
+            else:
+                dbg(f"OpenProcess({shell}) failed, error {kernel32.GetLastError()}")
+        except Exception as e:
+            dbg(f"Closing the terminal failed: {e}")
+    logging.shutdown()
+    os._exit(0)
+
+
 def main():
     dbg("=" * 70)
     dbg(f"Startup: python={sys.version.split()[0]} os={platform.platform()} admin={is_admin()} "
@@ -554,13 +634,13 @@ def main():
     log(f"ClipGPT is running with {PROVIDER} ({MODEL}). Default mode: {DEFAULT_MODE}.")
     log("Select text and press Ctrl+Alt+D. End the question with 'mcq' or 'desc' to pick the answer style,")
     log("and optionally a model name (haiku, sonnet, opus, nano, mini, ...) to use it for that question.")
-    log(f"Press Esc to exit. Detailed log: {LOG_PATH}")
+    log(f"Press ` (backtick) to quit and close this window. Detailed log: {LOG_PATH}")
     # Each request runs in its own thread so the keyboard hook never freezes
     # while waiting for the model to answer.
     keyboard.add_hotkey("ctrl+alt+d", on_hotkey)
-    # os._exit is needed because hotkey callbacks run in a background thread,
-    # where a normal exit() would only stop that thread.
-    keyboard.add_hotkey("esc", lambda: (log("Exiting (Esc)..."), logging.shutdown(), os._exit(0)))
+    # Backtick quits ClipGPT and closes its terminal. os._exit is needed because
+    # hotkey callbacks run in a background thread, where exit() only stops that thread.
+    keyboard.add_hotkey(QUIT_HOTKEY, quit_and_close_terminal)
 
     try:
         while True:
